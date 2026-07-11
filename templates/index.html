@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RankShorts</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #181b22; --panel2: #1f232d;
+    --text: #e8eaf0; --muted: #8a90a0; --accent: #f5c518;
+    --accent2: #4f8ef7; --err: #ef5350; --ok: #66bb6a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header { padding: 18px 28px; border-bottom: 1px solid #262b36; }
+  header h1 { margin: 0; font-size: 20px; }
+  header h1 span { color: var(--accent); }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  main { display: flex; gap: 24px; padding: 24px 28px; flex-wrap: wrap; }
+  .form-col { flex: 1 1 560px; min-width: 480px; }
+  .preview-col { flex: 0 0 300px; }
+  .card {
+    background: var(--panel); border: 1px solid #262b36;
+    border-radius: 10px; padding: 18px; margin-bottom: 18px;
+  }
+  .card h2 { margin: 0 0 12px; font-size: 14px; text-transform: uppercase;
+             letter-spacing: .08em; color: var(--muted); }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  input[type=text], input[type=url], input[type=number] {
+    width: 100%; padding: 8px 10px; background: var(--panel2);
+    border: 1px solid #2c3240; border-radius: 6px; color: var(--text);
+    font-size: 14px;
+  }
+  input:focus { outline: none; border-color: var(--accent2); }
+  .row2 { display: flex; gap: 10px; }
+  .row2 > div { flex: 1; }
+  .clip-row {
+    display: grid; grid-template-columns: 34px 1fr 1fr auto;
+    gap: 8px; align-items: center; margin-bottom: 8px;
+  }
+  .clip-rank {
+    font-weight: 800; color: var(--accent); text-align: center; font-size: 15px;
+  }
+  .clip-row .file-btn {
+    position: relative; overflow: hidden; white-space: nowrap;
+  }
+  .clip-row .file-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  .clip-status { font-size: 11px; margin-top: 2px; color: var(--muted); }
+  .clip-status.ok { color: var(--ok); }
+  .clip-status.err { color: var(--err); }
+  button {
+    background: var(--panel2); color: var(--text); border: 1px solid #2c3240;
+    padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: 14px;
+  }
+  button:hover { border-color: var(--accent2); }
+  button.primary {
+    background: var(--accent); color: #1a1a1a; border: none; font-weight: 700;
+  }
+  button.primary:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .controls { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .controls label { margin: 0; display: flex; align-items: center; gap: 6px;
+                    font-size: 13px; color: var(--text); }
+  .controls input[type=number] { width: 70px; }
+  .actions { display: flex; gap: 12px; align-items: center; }
+  .progress-wrap { flex: 1; height: 8px; background: var(--panel2);
+                   border-radius: 4px; overflow: hidden; display: none; }
+  .progress-bar { height: 100%; width: 0; background: var(--accent2);
+                  transition: width .3s; }
+  #status-msg { font-size: 13px; color: var(--muted); min-height: 18px; }
+  #status-msg.err { color: var(--err); white-space: pre-wrap; }
+
+  /* ---- 9:16 live mock preview ---- */
+  .frame {
+    width: 270px; height: 480px; border-radius: 12px; position: relative;
+    overflow: hidden; background: #000; border: 1px solid #2c3240;
+    font-family: Arial, Helvetica, sans-serif;
+  }
+  .frame .bgfill {
+    position: absolute; inset: 0;
+    background: linear-gradient(160deg, #37415c 0%, #151824 70%);
+    filter: blur(0px); display: flex; align-items: center; justify-content: center;
+    color: #3c4358; font-size: 12px;
+  }
+  .frame .toptitle {
+    position: absolute; top: 4.1%; left: 0; right: 0; text-align: center;
+    color: #fff; font-weight: 800; font-size: 14px; line-height: 1.25;
+    -webkit-text-stroke: 0; text-shadow: 0 0 3px #000, 2px 2px 0 #000,
+      -2px 2px 0 #000, 2px -2px 0 #000, -2px -2px 0 #000;
+    padding: 0 8px; white-space: pre-line;
+  }
+  .frame .rank {
+    position: absolute; left: 5.5%; top: 11.5%;
+    color: var(--accent); font-weight: 900; font-size: 40px;
+    text-shadow: 0 0 4px #000, 3px 3px 0 #000, -3px 3px 0 #000,
+      3px -3px 0 #000, -3px -3px 0 #000;
+  }
+  .frame .cliptitle {
+    position: absolute; bottom: 24%; left: 0; right: 0; text-align: center;
+    color: #fff; font-weight: 800; font-size: 15.5px; line-height: 1.2;
+    text-shadow: 0 0 3px #000, 2px 2px 0 #000, -2px 2px 0 #000,
+      2px -2px 0 #000, -2px -2px 0 #000; padding: 0 10px;
+  }
+  .preview-nav { display: flex; gap: 8px; margin-top: 10px; align-items: center;
+                 justify-content: center; color: var(--muted); font-size: 13px; }
+  #result video { width: 270px; border-radius: 12px; display: block; }
+  #result a { color: var(--accent2); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Rank<span>Shorts</span></h1>
+  <p>Compile ranking-style vertical Shorts — paste links or upload clips, add titles, render.</p>
+</header>
+<main>
+  <div class="form-col">
+    <div class="card">
+      <h2>Top title (always visible, 2 lines)</h2>
+      <div class="row2">
+        <div><label>Line 1</label>
+          <input type="text" id="top1" maxlength="34" placeholder="RANKING THE CRAZIEST"></div>
+        <div><label>Line 2</label>
+          <input type="text" id="top2" maxlength="34" placeholder="SOCCER GOALS EVER"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Clips — worst first, best last</h2>
+      <div id="clips"></div>
+      <div style="display:flex; gap:10px; margin-top:10px;">
+        <button id="add-clip">+ Add clip</button>
+        <button id="fetch-links">Fetch links</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Options</h2>
+      <div class="controls">
+        <label>Seconds per clip
+          <input type="number" id="clip-duration" value="5" min="1" max="15" step="0.5"></label>
+        <label><input type="checkbox" id="count-down" checked> Countdown (first clip = highest #)</label>
+        <label><input type="checkbox" id="mute-clips"> Mute clip audio</label>
+        <label class="file-btn" style="position:relative;">
+          <button type="button" id="music-btn">Music: none</button>
+          <input type="file" id="music-file" accept="audio/*"
+                 style="position:absolute; inset:0; opacity:0; cursor:pointer;">
+        </label>
+        <label>Music vol
+          <input type="number" id="music-volume" value="0.25" min="0" max="1" step="0.05"></label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="actions">
+        <button class="primary" id="render-btn">Render video</button>
+        <div class="progress-wrap" id="progress-wrap">
+          <div class="progress-bar" id="progress-bar"></div>
+        </div>
+      </div>
+      <p id="status-msg"></p>
+      <div id="result"></div>
+    </div>
+  </div>
+
+  <div class="preview-col">
+    <div class="card">
+      <h2>Live preview</h2>
+      <div class="frame">
+        <div class="bgfill">clip fills frame</div>
+        <div class="toptitle" id="pv-top">TOP TITLE\nGOES HERE</div>
+        <div class="rank" id="pv-rank">#5</div>
+        <div class="cliptitle" id="pv-title">Clip title here</div>
+      </div>
+      <div class="preview-nav">
+        <button id="pv-prev">‹</button>
+        <span id="pv-label">clip 1</span>
+        <button id="pv-next">›</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const clipsEl = $("clips");
+let previewIndex = 0;
+
+function clipRows() { return [...clipsEl.querySelectorAll(".clip-row")]; }
+
+function addClipRow() {
+  const row = document.createElement("div");
+  row.className = "clip-row";
+  row.innerHTML = `
+    <div class="clip-rank">—</div>
+    <div>
+      <input type="url" class="clip-link" placeholder="YouTube / TikTok / IG link">
+      <div class="clip-status"></div>
+    </div>
+    <div>
+      <input type="text" class="clip-title" placeholder="Clip title" maxlength="52">
+    </div>
+    <div style="display:flex; gap:6px;">
+      <button class="file-btn" type="button" style="position:relative;">
+        Upload
+        <input type="file" class="clip-file" accept="video/*">
+      </button>
+      <button class="del" type="button" title="Remove">✕</button>
+    </div>`;
+  clipsEl.appendChild(row);
+  row.querySelector(".del").onclick = () => { row.remove(); refresh(); };
+  row.querySelector(".clip-file").onchange = e => uploadLocal(row, e.target.files[0]);
+  row.querySelectorAll("input").forEach(i => i.addEventListener("input", refresh));
+  refresh();
+}
+
+function refresh() {
+  const rows = clipRows(), n = rows.length;
+  const countDown = $("count-down").checked;
+  rows.forEach((row, i) => {
+    row.querySelector(".clip-rank").textContent = "#" + (countDown ? n - i : i + 1);
+  });
+  previewIndex = Math.min(previewIndex, Math.max(0, n - 1));
+  const row = rows[previewIndex];
+  const t1 = $("top1").value || "TOP TITLE", t2 = $("top2").value || "GOES HERE";
+  $("pv-top").textContent = t1 + "\n" + t2;
+  $("pv-rank").textContent = row ? row.querySelector(".clip-rank").textContent : "#1";
+  $("pv-title").textContent = row?.querySelector(".clip-title").value || "Clip title here";
+  $("pv-label").textContent = `clip ${previewIndex + 1} / ${n}`;
+}
+
+$("pv-prev").onclick = () => { previewIndex = Math.max(0, previewIndex - 1); refresh(); };
+$("pv-next").onclick = () => { previewIndex = Math.min(clipRows().length - 1, previewIndex + 1); refresh(); };
+["top1", "top2"].forEach(id => $(id).addEventListener("input", refresh));
+$("count-down").addEventListener("change", refresh);
+$("add-clip").onclick = addClipRow;
+
+function setStatus(row, cls, text) {
+  const el = row.querySelector(".clip-status");
+  el.className = "clip-status " + cls;
+  el.textContent = text;
+}
+
+async function uploadLocal(row, file) {
+  if (!file) return;
+  setStatus(row, "", "uploading " + file.name + "…");
+  const fd = new FormData();
+  fd.append("file", file);
+  const res = await fetch("/upload", { method: "POST", body: fd });
+  const data = await res.json();
+  if (data.path) {
+    row.dataset.path = data.path;
+    setStatus(row, "ok", "✓ " + file.name);
+  } else setStatus(row, "err", data.error || "upload failed");
+}
+
+$("music-file").onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("kind", "music");
+  const res = await fetch("/upload", { method: "POST", body: fd });
+  const data = await res.json();
+  if (data.path) {
+    $("music-btn").textContent = "Music: " + file.name;
+    $("music-btn").dataset.path = data.path;
+  }
+};
+
+function poll(jobId, onTick) {
+  return new Promise((resolve, reject) => {
+    const t = setInterval(async () => {
+      const res = await fetch("/status/" + jobId);
+      const job = await res.json();
+      onTick(job);
+      if (job.state === "done") { clearInterval(t); resolve(job); }
+      if (job.state === "error") { clearInterval(t); reject(new Error(job.error || "failed")); }
+    }, 800);
+  });
+}
+
+$("fetch-links").onclick = async () => {
+  const rows = clipRows().filter(r => r.querySelector(".clip-link").value.trim());
+  if (!rows.length) return msg("Paste at least one link first.", true);
+  const links = rows.map(r => r.querySelector(".clip-link").value.trim());
+  rows.forEach(r => setStatus(r, "", "queued…"));
+  msg("Fetching links…");
+  const res = await fetch("/fetch", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ links }),
+  });
+  const { job_id, error } = await res.json();
+  if (error) return msg(error, true);
+  try {
+    await poll(job_id, job => (job.items || []).forEach((item, i) => {
+      const row = rows[i];
+      if (!row) return;
+      if (item.state === "downloading")
+        setStatus(row, "", `downloading ${Math.round(item.progress * 100)}%`);
+      else if (item.state === "done") {
+        row.dataset.path = item.path;
+        setStatus(row, "ok", "✓ downloaded");
+      } else if (item.state === "error") setStatus(row, "err", item.error);
+    }));
+    msg("Fetch finished.");
+  } catch (e) { msg(e.message, true); }
+};
+
+function msg(text, isErr) {
+  const el = $("status-msg");
+  el.textContent = text;
+  el.className = isErr ? "err" : "";
+}
+
+$("render-btn").onclick = async () => {
+  const clips = clipRows()
+    .filter(r => r.dataset.path && r.querySelector(".clip-title").value.trim())
+    .map(r => ({ path: r.dataset.path, title: r.querySelector(".clip-title").value.trim() }));
+  const topTitle = ($("top1").value.trim() + "\n" + $("top2").value.trim()).trim();
+  if (!topTitle) return msg("Enter a top title.", true);
+  if (!clips.length) return msg("No ready clips — fetch links or upload files, and give each a title.", true);
+
+  $("render-btn").disabled = true;
+  $("progress-wrap").style.display = "block";
+  $("result").innerHTML = "";
+  msg("Rendering…");
+  try {
+    const res = await fetch("/render", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        top_title: topTitle, clips,
+        clip_duration: parseFloat($("clip-duration").value) || 5,
+        count_down: $("count-down").checked,
+        mute_clips: $("mute-clips").checked,
+        music: $("music-btn").dataset.path || null,
+        music_volume: parseFloat($("music-volume").value) || 0.25,
+      }),
+    });
+    const { job_id, error } = await res.json();
+    if (error) throw new Error(error);
+    const job = await poll(job_id, j => {
+      $("progress-bar").style.width = Math.round(j.progress * 100) + "%";
+      msg(j.message || "…");
+    });
+    msg("Done!");
+    $("result").innerHTML = `
+      <video controls src="/media/${job.result}"></video>
+      <a href="/media/${job.result}" download>Download final.mp4</a>`;
+  } catch (e) {
+    msg("Render failed:\n" + e.message, true);
+  } finally {
+    $("render-btn").disabled = false;
+    $("progress-wrap").style.display = "none";
+  }
+};
+
+for (let i = 0; i < 5; i++) addClipRow();
+refresh();
+</script>
+</body>
+</html>

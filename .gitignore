@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+media/downloads/
+media/output/
+media/music/
+.DS_Store
