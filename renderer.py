@@ -2,12 +2,14 @@
 
 Each clip is normalized to a uniform segment (scale-to-fit foreground over a
 blurred, darkened scale-to-fill background). A persistent numbered list sits
-on the left edge for the whole video; the current clip's title is revealed
-next to its rank number while that clip plays, and every title is revealed
-during the final seconds as a recap. Text is drawn with Pillow onto
-transparent PNGs and composited with ffmpeg's overlay filter — no drawtext
-needed, so it works on ffmpeg builds without libfreetype. Emoji in titles are
-rendered via the system color-emoji font when available.
+on the left edge for the whole video; each clip's title is revealed next to
+its rank number when its clip starts and stays visible afterwards. Text is
+drawn with Pillow onto transparent PNGs and composited with ffmpeg's overlay
+filter — no drawtext needed. Titles support per-substring colors ("runs") and
+emoji (rendered via the system color-emoji font when available).
+
+A title value may be a plain string or a list of runs:
+    [{"t": "Ranking ", "c": "#ffffff"}, {"t": "Crazy", "c": "#ff3b3b"}]
 """
 
 import os
@@ -22,9 +24,10 @@ HEIGHT = 1920
 FPS = 30
 FADE = 0.18
 
-TOP_TITLE_SIZE = 56
-TOP_LINE1_Y = 80
-TOP_LINE2_Y = 150
+TOP_TITLE_SIZE = 68
+TOP_LINE1_Y = 55
+TOP_LINE2_Y = 155
+TOP_BAR_PAD = 45
 
 NUM_SIZE = 66
 TITLE_SIZE = 44
@@ -64,6 +67,41 @@ def find_font():
     raise RuntimeError(
         "No usable bold font found. Add a .ttf path to FONT_CANDIDATES in renderer.py"
     )
+
+
+# ---------------------------------------------------------------- text runs
+
+def _hex_rgba(c):
+    if not c:
+        return WHITE
+    c = str(c).lstrip("#")
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    try:
+        return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), 255)
+    except (ValueError, IndexError):
+        return WHITE
+
+
+def norm_runs(value):
+    """Plain string or [{t,c}]/[(t,c)] list -> [(text, rgba), ...]."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [(value, WHITE)] if value else []
+    out = []
+    for r in value:
+        if isinstance(r, dict):
+            t, c = r.get("t", ""), r.get("c")
+        else:
+            t, c = r[0], (r[1] if len(r) > 1 else None)
+        if t:
+            out.append((t, _hex_rgba(c)))
+    return out
+
+
+def runs_text(runs):
+    return "".join(t for t, _ in runs)
 
 
 _emoji_font_cache = {}
@@ -113,50 +151,91 @@ def _render_emoji(text, height):
     return canvas.resize((w, height), Image.LANCZOS)
 
 
-def draw_mixed_text(img, draw, xy, text, font, fill, stroke_width):
-    """draw.text that renders emoji runs via the color-emoji font."""
-    x, y = xy
-    runs = []
-    for ch in text:
-        e = _is_emoji(ch)
-        if runs and runs[-1][0] == e:
-            runs[-1][1] += ch
-        else:
-            runs.append([e, ch])
-    for is_em, run in runs:
+def _segments(runs, draw, font, stroke_w):
+    """Split runs into drawable segments with measured widths.
+
+    Returns [(is_emoji, text, rgba, width, emoji_img), ...]
+    """
+    emoji_h = int(font.size * 1.05)
+    segs = []
+    for text, color in runs:
+        for ch in text:
+            e = _is_emoji(ch)
+            if segs and segs[-1][0] == e and segs[-1][2] == color:
+                segs[-1][1] += ch
+            else:
+                segs.append([e, ch, color])
+    out = []
+    for is_em, text, color in segs:
         if is_em:
-            em = _render_emoji(run, int(font.size * 1.05))
-            if em:
-                img.alpha_composite(em, (int(x), int(y) + 2))
-                x += em.width + 8
+            em = _render_emoji(text, emoji_h)
+            out.append((True, text, color, (em.width + 8) if em else 0, em))
         else:
-            draw.text((x, y), run, font=font, fill=fill,
-                      stroke_width=stroke_width, stroke_fill=BLACK)
-            x += draw.textlength(run, font=font) + stroke_width * 2
+            w = draw.textlength(text, font=font) + stroke_w * 2
+            out.append((False, text, color, w, None))
+    return out
+
+
+def draw_runs(img, draw, xy, runs, font, stroke_w, center_x=None, max_width=None):
+    """Draw colored text runs (with emoji) at xy; optionally center/truncate."""
+    items = _segments(runs, draw, font, stroke_w)
+
+    if max_width and sum(i[3] for i in items) > max_width:
+        ell_w = draw.textlength("…", font=font) + stroke_w * 2
+        kept, acc = [], 0.0
+        for is_em, text, color, w, em in items:
+            if acc + w <= max_width - ell_w:
+                kept.append((is_em, text, color, w, em))
+                acc += w
+                continue
+            if not is_em:
+                while text and (draw.textlength(text + "…", font=font)
+                                + stroke_w * 2) > max_width - acc:
+                    text = text[:-1]
+                text = (text.rstrip() + "…") if text else "…"
+            else:
+                text, is_em, em = "…", False, None
+            w = draw.textlength(text, font=font) + stroke_w * 2
+            kept.append((False, text, color, w, None))
+            break
+        items = kept
+
+    total = sum(i[3] for i in items)
+    x, y = xy
+    if center_x is not None:
+        x = center_x - total / 2
+    for is_em, text, color, w, em in items:
+        if is_em and em:
+            img.alpha_composite(em, (int(x), int(y) + 2))
+        elif not is_em:
+            draw.text((x, y), text, font=font, fill=color,
+                      stroke_width=stroke_w, stroke_fill=BLACK)
+        x += w
     return x
 
 
-def _fit_text(draw, text, font, max_width):
-    if draw.textlength(text, font=font) <= max_width:
-        return text
-    while text and draw.textlength(text + "…", font=font) > max_width:
-        text = text[:-1]
-    return text.rstrip() + "…"
-
+# ------------------------------------------------------------------ overlay
 
 def make_list_overlay(out_path, font_path, top_lines, n, titles_by_rank,
                       revealed_ranks):
-    """Top title + rank list; titles shown for every rank in revealed_ranks."""
+    """Top title + rank list; titles shown for every rank in revealed_ranks.
+
+    top_lines: list of runs lists; titles_by_rank: {rank: runs}.
+    """
     img = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     top_font = ImageFont.truetype(font_path, TOP_TITLE_SIZE)
     num_font = ImageFont.truetype(font_path, NUM_SIZE)
     title_font = ImageFont.truetype(font_path, TITLE_SIZE)
 
-    for line, y in zip(top_lines[:2], (TOP_LINE1_Y, TOP_LINE2_Y)):
-        if line:
-            draw.text((WIDTH // 2, y), line, font=top_font, fill=WHITE,
-                      stroke_width=6, stroke_fill=BLACK, anchor="ma")
+    lines = [lr for lr in top_lines[:2] if lr]
+    if lines:
+        last_y = TOP_LINE2_Y if len(lines) > 1 else TOP_LINE1_Y
+        bar_h = last_y + TOP_TITLE_SIZE + TOP_BAR_PAD
+        draw.rectangle([(0, 0), (WIDTH, bar_h)], fill=BLACK)
+        for line_runs, y in zip(lines, (TOP_LINE1_Y, TOP_LINE2_Y)):
+            draw_runs(img, draw, (0, y), line_runs, top_font, 6,
+                      center_x=WIDTH // 2, max_width=WIDTH - 60)
 
     spacing = min(LIST_SPACING, LIST_SPAN / max(n - 1, 1))
     start_y = LIST_CENTER_Y - spacing * (n - 1) / 2
@@ -166,15 +245,17 @@ def make_list_overlay(out_path, font_path, top_lines, n, titles_by_rank,
         draw.text((LIST_X, y), num, font=num_font,
                   fill=RANK_COLORS.get(rank, WHITE),
                   stroke_width=5, stroke_fill=BLACK)
-        if rank in revealed_ranks and titles_by_rank.get(rank):
+        title_runs = titles_by_rank.get(rank)
+        if rank in revealed_ranks and title_runs:
             tx = LIST_X + draw.textlength(num, font=num_font) + 26
             ty = y + (NUM_SIZE - TITLE_SIZE) // 2 + 6
-            title = _fit_text(draw, titles_by_rank[rank], title_font,
-                              WIDTH - tx - 50)
-            draw_mixed_text(img, draw, (tx, ty), title, title_font, WHITE, 5)
+            draw_runs(img, draw, (tx, ty), title_runs, title_font, 5,
+                      max_width=WIDTH - tx - 50)
     img.save(out_path)
     return out_path
 
+
+# ------------------------------------------------------------------- ffmpeg
 
 def run(cmd):
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -274,6 +355,8 @@ def render(clips, top_title, out_path, clip_duration=None, count_down=True,
            music=None, music_volume=0.25, mute_clips=False, progress=None):
     """clips: ordered list of {"path": ..., "title": ...}, worst -> best.
 
+    top_title: "line1\\nline2" string, or a list of 1-2 runs lists.
+    clip titles: plain strings or runs lists (see module docstring).
     clip_duration: max seconds per clip, or None to play each clip in full.
     progress: optional callback(fraction, message).
     """
@@ -282,13 +365,16 @@ def render(clips, top_title, out_path, clip_duration=None, count_down=True,
             progress(frac, msg)
 
     font = find_font()
-    top_lines = [ln.strip() for ln in top_title.splitlines() if ln.strip()][:2]
-    if not top_lines:
-        top_lines = [""]
+    if isinstance(top_title, str):
+        top_lines = [norm_runs(ln.strip())
+                     for ln in top_title.splitlines() if ln.strip()][:2]
+    else:
+        top_lines = [norm_runs(line) for line in top_title][:2]
 
     n = len(clips)
     ranks = [n - i if count_down else i + 1 for i in range(n)]
-    titles_by_rank = {ranks[i]: clips[i].get("title", "") for i in range(n)}
+    titles_by_rank = {ranks[i]: norm_runs(clips[i].get("title"))
+                      for i in range(n)}
 
     with tempfile.TemporaryDirectory(prefix="rankshorts_") as workdir:
         segments = []

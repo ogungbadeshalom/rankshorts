@@ -1,12 +1,46 @@
-"""yt-dlp wrapper: video link -> mp4 in media/downloads/."""
+"""yt-dlp wrapper: video link -> mp4 in media/downloads/.
 
+Downloads are cached by URL (media/downloads/.links.json): fetching the same
+link twice reuses the already-downloaded file.
+"""
+
+import json
 import os
+import threading
 import uuid
 
 import yt_dlp
 
 DOWNLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "media", "downloads")
+_INDEX_PATH = os.path.join(DOWNLOAD_DIR, ".links.json")
+_index_lock = threading.Lock()
+
+
+def _load_index():
+    try:
+        with open(_INDEX_PATH, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def _remember(url, path):
+    with _index_lock:
+        idx = _load_index()
+        idx[url] = os.path.basename(path)
+        with open(_INDEX_PATH, "w", encoding="utf-8") as fh:
+            json.dump(idx, fh, indent=1)
+
+
+def _cached(url):
+    with _index_lock:
+        name = _load_index().get(url)
+    if name:
+        path = os.path.join(DOWNLOAD_DIR, name)
+        if os.path.exists(path):
+            return path
+    return None
 
 
 def download(url, progress=None):
@@ -15,6 +49,11 @@ def download(url, progress=None):
     progress: optional callback(fraction, message) for this link.
     """
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+    cached = _cached(url)
+    if cached:
+        if progress:
+            progress(1.0, "cached")
+        return cached
     token = uuid.uuid4().hex[:10]
     outtmpl = os.path.join(DOWNLOAD_DIR, f"{token}_%(id)s.%(ext)s")
     final = {}
@@ -47,6 +86,7 @@ def download(url, progress=None):
             path = final["path"]
     if not path or not os.path.exists(path):
         raise RuntimeError(f"Download finished but file not found for {url}")
+    _remember(url, path)
     if progress:
         progress(1.0, "done")
     return path

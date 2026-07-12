@@ -35,6 +35,23 @@
     font-size: 14px;
   }
   input:focus { outline: none; border-color: var(--accent2); }
+  .richfield {
+    width: 100%; min-height: 36px; padding: 8px 10px; background: var(--panel2);
+    border: 1px solid #2c3240; border-radius: 6px; color: var(--text);
+    font-size: 14px; outline: none; white-space: nowrap; overflow-x: auto;
+  }
+  .richfield:focus { border-color: var(--accent2); }
+  .richfield:empty::before {
+    content: attr(data-placeholder); color: #565c6b; pointer-events: none;
+  }
+  .palette { display: flex; gap: 6px; align-items: center; margin-top: 12px;
+             flex-wrap: wrap; }
+  .palette .hint { color: var(--muted); font-size: 12px; margin-right: 4px; }
+  .swatch {
+    width: 22px; height: 22px; border-radius: 50%; padding: 0;
+    border: 2px solid #3a4152; cursor: pointer;
+  }
+  .swatch:hover { border-color: #fff; }
   .row2 { display: flex; gap: 10px; }
   .row2 > div { flex: 1; }
   .clip-row {
@@ -86,11 +103,12 @@
     color: #3c4358; font-size: 12px;
   }
   .frame .toptitle {
-    position: absolute; top: 4.1%; left: 0; right: 0; text-align: center;
-    color: #fff; font-weight: 800; font-size: 14px; line-height: 1.25;
-    -webkit-text-stroke: 0; text-shadow: 0 0 3px #000, 2px 2px 0 #000,
+    position: absolute; top: 0; left: 0; right: 0; text-align: center;
+    color: #fff; font-weight: 800; font-size: 17px; line-height: 1.4;
+    background: #000; padding: 8px 6px 10px;
+    text-shadow: 0 0 3px #000, 2px 2px 0 #000,
       -2px 2px 0 #000, 2px -2px 0 #000, -2px -2px 0 #000;
-    padding: 0 8px; white-space: pre-line;
+    white-space: pre-line;
   }
   .frame .ranklist {
     position: absolute; left: 5.5%; right: 3%; top: 50%;
@@ -129,9 +147,14 @@
       <h2>Top title (always visible, 2 lines)</h2>
       <div class="row2">
         <div><label>Line 1</label>
-          <input type="text" id="top1" maxlength="34" placeholder="RANKING THE CRAZIEST"></div>
+          <div class="richfield" id="top1" contenteditable="true"
+               data-placeholder="RANKING THE CRAZIEST"></div></div>
         <div><label>Line 2</label>
-          <input type="text" id="top2" maxlength="34" placeholder="SOCCER GOALS EVER"></div>
+          <div class="richfield" id="top2" contenteditable="true"
+               data-placeholder="SOCCER GOALS EVER"></div></div>
+      </div>
+      <div class="palette" id="palette">
+        <span class="hint">Text color — select text in any title, then click:</span>
       </div>
     </div>
 
@@ -193,7 +216,8 @@ function addClipRow() {
       <div class="clip-status"></div>
     </div>
     <div>
-      <input type="text" class="clip-title" placeholder="Clip title" maxlength="52">
+      <div class="richfield clip-title" contenteditable="true"
+           data-placeholder="Clip title"></div>
     </div>
     <div style="display:flex; gap:6px;">
       <button class="file-btn" type="button" style="position:relative;">
@@ -206,8 +230,57 @@ function addClipRow() {
   row.querySelector(".del").onclick = () => { row.remove(); refresh(); };
   row.querySelector(".clip-file").onchange = e => uploadLocal(row, e.target.files[0]);
   row.querySelectorAll("input").forEach(i => i.addEventListener("input", refresh));
+  initRichfield(row.querySelector(".clip-title"));
   refresh();
 }
+
+function initRichfield(el) {
+  el.addEventListener("input", refresh);
+  el.addEventListener("keydown", e => { if (e.key === "Enter") e.preventDefault(); });
+  el.addEventListener("paste", e => {
+    e.preventDefault();
+    const t = (e.clipboardData || window.clipboardData)
+      .getData("text/plain").replace(/\n+/g, " ");
+    document.execCommand("insertText", false, t);
+  });
+}
+
+function rgbToHex(rgb) {
+  const m = String(rgb).match(/\d+/g);
+  if (!m) return "#ffffff";
+  return "#" + m.slice(0, 3).map(n => (+n).toString(16).padStart(2, "0")).join("");
+}
+
+function runsOf(el) {
+  const runs = [];
+  (function walk(node, color) {
+    node.childNodes.forEach(ch => {
+      if (ch.nodeType === 3) {
+        if (ch.textContent) runs.push({ t: ch.textContent, c: color });
+      } else if (ch.nodeType === 1) {
+        let c = color;
+        if (ch.style && ch.style.color) c = rgbToHex(ch.style.color);
+        else if (ch.tagName === "FONT" && ch.getAttribute("color"))
+          c = ch.getAttribute("color");
+        walk(ch, c);
+      }
+    });
+  })(el, "#ffffff");
+  const merged = [];
+  runs.forEach(r => {
+    const last = merged[merged.length - 1];
+    if (last && last.c === r.c) last.t += r.t;
+    else merged.push({ ...r });
+  });
+  return merged;
+}
+
+function runsHtml(runs) {
+  return runs.map(r =>
+    `<span style="color:${escapeHtml(r.c)}">${escapeHtml(r.t)}</span>`).join("");
+}
+
+function fieldText(el) { return el ? el.textContent.trim() : ""; }
 
 function escapeHtml(s) {
   return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;",
@@ -221,15 +294,17 @@ function refresh() {
     row.querySelector(".clip-rank").textContent = "#" + (countDown ? n - i : i + 1);
   });
   previewIndex = Math.min(previewIndex, Math.max(0, n - 1));
-  const t1 = $("top1").value || "TOP TITLE", t2 = $("top2").value || "GOES HERE";
-  $("pv-top").textContent = t1 + "\n" + t2;
+  const r1 = runsOf($("top1")), r2 = runsOf($("top2"));
+  $("pv-top").innerHTML = (r1.length ? runsHtml(r1) : "TOP TITLE") + "<br>"
+    + (r2.length ? runsHtml(r2) : "GOES HERE");
   let html = "";
   for (let r = 1; r <= n; r++) {
     const rowIdx = countDown ? n - r : r - 1;
-    const title = rows[rowIdx]?.querySelector(".clip-title").value.trim();
+    const titleEl = rows[rowIdx]?.querySelector(".clip-title");
+    const runs = titleEl ? runsOf(titleEl) : [];
     const revealed = rowIdx <= previewIndex;  // already played (or playing)
     html += `<div class="pv-item"><span class="pv-num c${r <= 3 ? r : 0}">${r}.</span>`
-      + (revealed ? `<span class="pv-t">${escapeHtml(title || "Clip title here")}</span>` : "")
+      + (revealed ? `<span class="pv-t">${runs.length ? runsHtml(runs) : "Clip title here"}</span>` : "")
       + `</div>`;
   }
   $("pv-list").innerHTML = html;
@@ -238,8 +313,30 @@ function refresh() {
 
 $("pv-prev").onclick = () => { previewIndex = Math.max(0, previewIndex - 1); refresh(); };
 $("pv-next").onclick = () => { previewIndex = Math.min(clipRows().length - 1, previewIndex + 1); refresh(); };
-["top1", "top2"].forEach(id => $(id).addEventListener("input", refresh));
+["top1", "top2"].forEach(id => initRichfield($(id)));
 $("add-clip").onclick = addClipRow;
+
+const COLORS = ["#ffffff", "#ff3b3b", "#ffd400", "#35d435",
+                "#3ea6ff", "#ff9500", "#ff5ce1", "#00e5ff"];
+COLORS.forEach(c => {
+  const b = document.createElement("button");
+  b.className = "swatch";
+  b.style.background = c;
+  b.title = c;
+  b.onmousedown = e => e.preventDefault();  // keep the text selection
+  b.onclick = () => {
+    const sel = window.getSelection();
+    if (!sel.rangeCount || sel.isCollapsed)
+      return msg("Select some text in a title field first.", true);
+    const node = sel.anchorNode;
+    const field = (node.nodeType === 3 ? node.parentElement : node)?.closest?.(".richfield");
+    if (!field) return msg("Select some text in a title field first.", true);
+    document.execCommand("styleWithCSS", false, true);
+    document.execCommand("foreColor", false, c);
+    refresh();
+  };
+  $("palette").appendChild(b);
+});
 
 function setStatus(row, cls, text) {
   const el = row.querySelector(".clip-status");
@@ -308,13 +405,14 @@ function msg(text, isErr) {
 $("render-btn").onclick = async () => {
   const clips = clipRows()
     .filter(r => (r.dataset.path || r.querySelector(".clip-link").value.trim())
-                 && r.querySelector(".clip-title").value.trim())
+                 && fieldText(r.querySelector(".clip-title")))
     .map(r => ({
       path: r.dataset.path || null,
       link: r.querySelector(".clip-link").value.trim() || null,
-      title: r.querySelector(".clip-title").value.trim(),
+      title: fieldText(r.querySelector(".clip-title")),
+      title_runs: runsOf(r.querySelector(".clip-title")),
     }));
-  const topTitle = ($("top1").value.trim() + "\n" + $("top2").value.trim()).trim();
+  const topTitle = (fieldText($("top1")) + "\n" + fieldText($("top2"))).trim();
   if (!topTitle) return msg("Enter a top title.", true);
   if (!clips.length) return msg("Each clip needs a title plus a link or uploaded file.", true);
 
@@ -325,7 +423,10 @@ $("render-btn").onclick = async () => {
   try {
     const res = await fetch("/render", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ top_title: topTitle, clips }),
+      body: JSON.stringify({
+        top_title: topTitle, clips,
+        top_title_runs: [runsOf($("top1")), runsOf($("top2"))],
+      }),
     });
     const { job_id, error } = await res.json();
     if (error) throw new Error(error);

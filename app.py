@@ -116,7 +116,8 @@ def render_route():
         path = c.get("path")
         link = (c.get("link") or "").strip()
         if title and (path or link):
-            clips.append({"path": path, "link": link, "title": title})
+            clips.append({"path": path, "link": link, "title": title,
+                          "title_runs": c.get("title_runs")})
     if not top_title:
         return jsonify({"error": "top title is required"}), 400
     if not clips:
@@ -155,9 +156,11 @@ def render_route():
                            message=f"Fetching clip {i + 1}/{len(clips)}")
                 c["abs"] = downloader.download(c["link"])
             base = 0.3 if pending else 0.0
+            top_runs = data.get("top_title_runs")
             renderer.render(
-                [{"path": c["abs"], "title": c["title"]} for c in clips],
-                top_title, out_path,
+                [{"path": c["abs"], "title": c.get("title_runs") or c["title"]}
+                 for c in clips],
+                top_runs if top_runs else top_title, out_path,
                 clip_duration=clip_duration, count_down=count_down,
                 music=music, music_volume=music_volume, mute_clips=mute_clips,
                 progress=lambda f, m: update_job(
