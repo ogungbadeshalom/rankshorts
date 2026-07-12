@@ -30,11 +30,11 @@ Open http://localhost:5000
 1. Enter the top title (2 lines) — it stays on screen the whole video.
 2. Add clips **worst first, best last**. For each row either paste a
    YouTube/TikTok/Instagram link or upload a local video, and type its title.
-3. Click **Fetch links** to download any pasted links (per-link status shown).
-4. Adjust options: seconds per clip, countdown numbering, mute clip audio,
-   optional background music (uploaded file, looped at low volume).
-5. Click **Render video** — progress is shown; when done the video plays
-   inline with a download link. Output lands in `media/output/`.
+3. Click **Render video** — pasted links are fetched automatically, then the
+   video renders with live progress; when done it plays inline with a
+   download link. Output lands in `media/output/`.
+   (The **Fetch links** button still works if you want to pre-download and
+   see per-link status first.)
 
 ## Layout spec
 
@@ -42,9 +42,11 @@ Open http://localhost:5000
 - Clips are scale-to-fit over a blurred, darkened scale-to-fill background, so
   any input aspect ratio works.
 - Top title: bold white with black outline, centered near the top.
-- Rank number: large yellow `#N`, upper-left. Countdown by default
-  (first clip = highest number, last clip = #1).
-- Clip title: centered in the lower third, word-wrapped to ≤2 lines.
+- Rank list: `1.` … `n.` stacked on the left edge for the whole video
+  (gold/silver/bronze for the top 3). The current clip's title (emoji
+  supported) is revealed next to its number while that clip plays, and the
+  full list is revealed during the last ~2.5 s as a recap. Countdown order by
+  default (first clip = highest number, last clip = #1).
 - ~0.18 s fade between clips; optional music bed at ~25% volume with a 1 s
   fade-out at the end.
 

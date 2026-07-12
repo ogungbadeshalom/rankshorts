@@ -1,17 +1,19 @@
 """ffmpeg render pipeline: clips + titles -> 1080x1920 ranking Short.
 
 Each clip is normalized to a uniform segment (scale-to-fit foreground over a
-blurred, darkened scale-to-fill background). Text (top title, rank number,
-clip title) is drawn with Pillow onto a transparent PNG and composited with
-ffmpeg's overlay filter — no drawtext needed, so it works on ffmpeg builds
-without libfreetype and sidesteps filter-graph text escaping.
+blurred, darkened scale-to-fill background). A persistent numbered list sits
+on the left edge for the whole video; the current clip's title is revealed
+next to its rank number while that clip plays, and every title is revealed
+during the final seconds as a recap. Text is drawn with Pillow onto
+transparent PNGs and composited with ffmpeg's overlay filter — no drawtext
+needed, so it works on ffmpeg builds without libfreetype. Emoji in titles are
+rendered via the system color-emoji font when available.
 """
 
 import os
 import shutil
 import subprocess
 import tempfile
-import textwrap
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -23,16 +25,22 @@ FADE = 0.18
 TOP_TITLE_SIZE = 56
 TOP_LINE1_Y = 80
 TOP_LINE2_Y = 150
-RANK_SIZE = 160
-RANK_X = 60
-RANK_Y = 220
-RANK_COLOR = (255, 213, 0, 255)
-CLIP_TITLE_SIZE = 62
-CLIP_TITLE_Y = HEIGHT - 460
-CLIP_TITLE_LINE_SPACING = 76
-CLIP_TITLE_WRAP = 26
+
+NUM_SIZE = 66
+TITLE_SIZE = 44
+LIST_X = 60
+LIST_CENTER_Y = 950
+LIST_SPACING = 170
+LIST_SPAN = 900
+RECAP_SECONDS = 2.5
+
 WHITE = (255, 255, 255, 255)
 BLACK = (0, 0, 0, 255)
+RANK_COLORS = {
+    1: (255, 201, 51, 255),   # gold
+    2: (198, 200, 206, 255),  # silver
+    3: (222, 148, 60, 255),   # bronze
+}
 
 FONT_CANDIDATES = [
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
@@ -43,6 +51,11 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     "C:\\Windows\\Fonts\\arialbd.ttf",
 ]
+EMOJI_FONT_CANDIDATES = [
+    "/System/Library/Fonts/Apple Color Emoji.ttc",
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+    "C:\\Windows\\Fonts\\seguiemj.ttf",
+]
 
 
 def find_font():
@@ -52,6 +65,116 @@ def find_font():
     raise RuntimeError(
         "No usable bold font found. Add a .ttf path to FONT_CANDIDATES in renderer.py"
     )
+
+
+_emoji_font_cache = {}
+
+
+def _emoji_font(size):
+    if size in _emoji_font_cache:
+        return _emoji_font_cache[size]
+    font = None
+    for path in EMOJI_FONT_CANDIDATES:
+        if not os.path.exists(path):
+            continue
+        # Bitmap emoji fonts only open at their strike sizes; try nearest.
+        for s in (size, 160, 137, 128, 109, 96, 72, 64, 48, 32):
+            try:
+                font = ImageFont.truetype(path, s)
+                break
+            except OSError:
+                continue
+        if font:
+            break
+    _emoji_font_cache[size] = font
+    return font
+
+
+def _is_emoji(ch):
+    cp = ord(ch)
+    return cp >= 0x1F000 or 0x2600 <= cp <= 0x2BFF or cp in (0xFE0F, 0x200D, 0x20E3)
+
+
+def _render_emoji(text, height):
+    font = _emoji_font(height)
+    if not font:
+        return None
+    pad = font.size
+    canvas = Image.new("RGBA", (pad * (len(text) + 2), pad * 2), (0, 0, 0, 0))
+    d = ImageDraw.Draw(canvas)
+    try:
+        d.text((pad // 2, pad // 2), text, font=font, embedded_color=True)
+    except TypeError:
+        d.text((pad // 2, pad // 2), text, font=font)
+    box = canvas.getbbox()
+    if not box:
+        return None
+    canvas = canvas.crop(box)
+    w = max(1, round(canvas.width * height / canvas.height))
+    return canvas.resize((w, height), Image.LANCZOS)
+
+
+def draw_mixed_text(img, draw, xy, text, font, fill, stroke_width):
+    """draw.text that renders emoji runs via the color-emoji font."""
+    x, y = xy
+    runs = []
+    for ch in text:
+        e = _is_emoji(ch)
+        if runs and runs[-1][0] == e:
+            runs[-1][1] += ch
+        else:
+            runs.append([e, ch])
+    for is_em, run in runs:
+        if is_em:
+            em = _render_emoji(run, int(font.size * 1.05))
+            if em:
+                img.alpha_composite(em, (int(x), int(y) + 2))
+                x += em.width + 8
+        else:
+            draw.text((x, y), run, font=font, fill=fill,
+                      stroke_width=stroke_width, stroke_fill=BLACK)
+            x += draw.textlength(run, font=font) + stroke_width * 2
+    return x
+
+
+def _fit_text(draw, text, font, max_width):
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    while text and draw.textlength(text + "…", font=font) > max_width:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def make_list_overlay(out_path, font_path, top_lines, n, titles_by_rank,
+                      reveal_rank=None, reveal_all=False):
+    """Top title + rank list; titles shown for reveal_rank (or all)."""
+    img = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    top_font = ImageFont.truetype(font_path, TOP_TITLE_SIZE)
+    num_font = ImageFont.truetype(font_path, NUM_SIZE)
+    title_font = ImageFont.truetype(font_path, TITLE_SIZE)
+
+    for line, y in zip(top_lines[:2], (TOP_LINE1_Y, TOP_LINE2_Y)):
+        if line:
+            draw.text((WIDTH // 2, y), line, font=top_font, fill=WHITE,
+                      stroke_width=6, stroke_fill=BLACK, anchor="ma")
+
+    spacing = min(LIST_SPACING, LIST_SPAN / max(n - 1, 1))
+    start_y = LIST_CENTER_Y - spacing * (n - 1) / 2
+    for rank in range(1, n + 1):
+        y = start_y + (rank - 1) * spacing
+        num = f"{rank}."
+        draw.text((LIST_X, y), num, font=num_font,
+                  fill=RANK_COLORS.get(rank, WHITE),
+                  stroke_width=5, stroke_fill=BLACK)
+        if (reveal_all or rank == reveal_rank) and titles_by_rank.get(rank):
+            tx = LIST_X + draw.textlength(num, font=num_font) + 26
+            ty = y + (NUM_SIZE - TITLE_SIZE) // 2 + 6
+            title = _fit_text(draw, titles_by_rank[rank], title_font,
+                              WIDTH - tx - 50)
+            draw_mixed_text(img, draw, (tx, ty), title, title_font, WHITE, 5)
+    img.save(out_path)
+    return out_path
 
 
 def run(cmd):
@@ -84,56 +207,34 @@ def has_audio(path):
     return "audio" in proc.stdout
 
 
-def wrap_title(title, width=CLIP_TITLE_WRAP, max_lines=2):
-    lines = textwrap.wrap(title.strip(), width=width)
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-        lines[-1] = lines[-1][: width - 1] + "…"
-    return lines
-
-
-def make_text_overlay(out_path, font_path, top_lines, rank, clip_title):
-    """Draw all on-screen text for one segment onto a transparent 1080x1920 PNG."""
-    img = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    top_font = ImageFont.truetype(font_path, TOP_TITLE_SIZE)
-    rank_font = ImageFont.truetype(font_path, RANK_SIZE)
-    title_font = ImageFont.truetype(font_path, CLIP_TITLE_SIZE)
-
-    for line, y in zip(top_lines[:2], (TOP_LINE1_Y, TOP_LINE2_Y)):
-        if line:
-            draw.text((WIDTH // 2, y), line, font=top_font, fill=WHITE,
-                      stroke_width=6, stroke_fill=BLACK, anchor="ma")
-    draw.text((RANK_X, RANK_Y), f"#{rank}", font=rank_font, fill=RANK_COLOR,
-              stroke_width=8, stroke_fill=BLACK, anchor="la")
-    for i, line in enumerate(wrap_title(clip_title)):
-        draw.text((WIDTH // 2, CLIP_TITLE_Y + i * CLIP_TITLE_LINE_SPACING),
-                  line, font=title_font, fill=WHITE,
-                  stroke_width=6, stroke_fill=BLACK, anchor="ma")
-    img.save(out_path)
-    return out_path
-
-
-def render_segment(clip_path, overlay_png, out_path, duration, mute):
-    src_dur = probe_duration(clip_path)
-    seg_dur = min(duration, src_dur) if src_dur > 0.25 else duration
+def render_segment(clip_path, overlays, out_path, seg_dur, mute):
+    """overlays: list of (png_path, enable_expr_or_None), composited in order."""
     fade_out_start = max(seg_dur - FADE, 0)
 
-    vf = (
+    parts = [
         f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
-        f"crop={WIDTH}:{HEIGHT},boxblur=20:2,eq=brightness=-0.2[bg];"
-        f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease[fg];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base];"
-        f"[base][1:v]overlay=0:0,"
-        f"fade=t=in:st=0:d={FADE},fade=t=out:st={fade_out_start:.3f}:d={FADE},"
+        f"crop={WIDTH}:{HEIGHT},boxblur=20:2,eq=brightness=-0.2[bg]",
+        f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease[fg]",
+        "[bg][fg]overlay=(W-w)/2:(H-h)/2[v0]",
+    ]
+    cmd = ["ffmpeg", "-y", "-i", clip_path]
+    label = "v0"
+    for j, (png, enable) in enumerate(overlays):
+        cmd += ["-i", png]
+        nxt = f"v{j + 1}"
+        en = f":enable='{enable}'" if enable else ""
+        parts.append(f"[{label}][{j + 1}:v]overlay=0:0{en}[{nxt}]")
+        label = nxt
+    parts.append(
+        f"[{label}]fade=t=in:st=0:d={FADE},fade=t=out:st={fade_out_start:.3f}:d={FADE},"
         f"fps={FPS},format=yuv420p[v]"
     )
 
-    cmd = ["ffmpeg", "-y", "-i", clip_path, "-i", overlay_png]
+    audio_idx = 1 + len(overlays)
     if mute or not has_audio(clip_path):
         cmd += ["-f", "lavfi", "-t", f"{seg_dur:.3f}",
                 "-i", "anullsrc=r=44100:cl=stereo"]
-        af = "[2:a]anull[a]"
+        af = f"[{audio_idx}:a]anull[a]"
     else:
         af = (
             f"[0:a]aresample=44100,aformat=channel_layouts=stereo,"
@@ -141,7 +242,7 @@ def render_segment(clip_path, overlay_png, out_path, duration, mute):
             f"apad[a]"
         )
     cmd += [
-        "-filter_complex", vf + ";" + af,
+        "-filter_complex", ";".join(parts) + ";" + af,
         "-map", "[v]", "-map", "[a]",
         "-t", f"{seg_dur:.3f}",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
@@ -186,16 +287,32 @@ def render(clips, top_title, out_path, clip_duration=5.0, count_down=True,
         top_lines = [""]
 
     n = len(clips)
+    ranks = [n - i if count_down else i + 1 for i in range(n)]
+    titles_by_rank = {ranks[i]: clips[i].get("title", "") for i in range(n)}
+
     with tempfile.TemporaryDirectory(prefix="rankshorts_") as workdir:
         segments = []
         for i, clip in enumerate(clips):
-            rank = n - i if count_down else i + 1
+            rank = ranks[i]
             report(i / (n + 1), f"Rendering clip {i + 1}/{n} (#{rank})")
-            overlay = make_text_overlay(
-                os.path.join(workdir, f"text_{i:02d}.png"),
-                font, top_lines, rank, clip.get("title", ""))
+            src_dur = probe_duration(clip["path"])
+            seg_dur = min(clip_duration, src_dur) if src_dur > 0.25 else clip_duration
+
+            normal = make_list_overlay(
+                os.path.join(workdir, f"ov_{i:02d}.png"),
+                font, top_lines, n, titles_by_rank, reveal_rank=rank)
+            overlays = [(normal, None)]
+            if i == n - 1:
+                # Final seconds of the last clip: reveal the whole list.
+                split = seg_dur - min(RECAP_SECONDS, seg_dur * 0.5)
+                recap = make_list_overlay(
+                    os.path.join(workdir, "ov_recap.png"),
+                    font, top_lines, n, titles_by_rank, reveal_all=True)
+                overlays = [(normal, f"lt(t,{split:.3f})"),
+                            (recap, f"gte(t,{split:.3f})")]
+
             seg = os.path.join(workdir, f"seg_{i:02d}.mp4")
-            render_segment(clip["path"], overlay, seg, clip_duration, mute_clips)
+            render_segment(clip["path"], overlays, seg, seg_dur, mute_clips)
             segments.append(seg)
 
         report(n / (n + 1), "Joining segments")

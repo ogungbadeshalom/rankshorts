@@ -110,14 +110,21 @@ def upload():
 def render_route():
     data = request.get_json(force=True) or {}
     top_title = (data.get("top_title") or "").strip()
-    clips = data.get("clips") or []
-    clips = [c for c in clips if c.get("path") and (c.get("title") or "").strip()]
+    clips = []
+    for c in data.get("clips") or []:
+        title = (c.get("title") or "").strip()
+        path = c.get("path")
+        link = (c.get("link") or "").strip()
+        if title and (path or link):
+            clips.append({"path": path, "link": link, "title": title})
     if not top_title:
         return jsonify({"error": "top title is required"}), 400
     if not clips:
-        return jsonify({"error": "no clips with both file and title"}), 400
+        return jsonify({"error": "each clip needs a title plus a link or uploaded file"}), 400
 
     for c in clips:
+        if not c["path"]:
+            continue
         c["abs"] = os.path.normpath(os.path.join(MEDIA_DIR, c["path"]))
         if not c["abs"].startswith(MEDIA_DIR + os.sep) or not os.path.exists(c["abs"]):
             return jsonify({"error": f"clip not found: {c['path']}"}), 400
@@ -138,12 +145,22 @@ def render_route():
 
     def work():
         try:
+            pending = [c for c in clips if not c.get("abs")]
+            for i, c in enumerate(clips):
+                if c.get("abs"):
+                    continue
+                import downloader  # deferred: yt-dlp import is slow
+                update_job(job_id, progress=0.02 + 0.28 * i / len(clips),
+                           message=f"Fetching clip {i + 1}/{len(clips)}")
+                c["abs"] = downloader.download(c["link"])
+            base = 0.3 if pending else 0.0
             renderer.render(
                 [{"path": c["abs"], "title": c["title"]} for c in clips],
                 top_title, out_path,
                 clip_duration=clip_duration, count_down=count_down,
                 music=music, music_volume=music_volume, mute_clips=mute_clips,
-                progress=lambda f, m: update_job(job_id, progress=f, message=m),
+                progress=lambda f, m: update_job(
+                    job_id, progress=base + (1 - base) * f, message=m),
             )
             update_job(job_id, state="done", progress=1.0, message="Done",
                        result=media_rel(out_path))

@@ -92,17 +92,25 @@
       -2px 2px 0 #000, 2px -2px 0 #000, -2px -2px 0 #000;
     padding: 0 8px; white-space: pre-line;
   }
-  .frame .rank {
-    position: absolute; left: 5.5%; top: 11.5%;
-    color: var(--accent); font-weight: 900; font-size: 40px;
-    text-shadow: 0 0 4px #000, 3px 3px 0 #000, -3px 3px 0 #000,
-      3px -3px 0 #000, -3px -3px 0 #000;
+  .frame .ranklist {
+    position: absolute; left: 5.5%; right: 3%; top: 50%;
+    transform: translateY(-50%);
+    display: flex; flex-direction: column;
   }
-  .frame .cliptitle {
-    position: absolute; bottom: 24%; left: 0; right: 0; text-align: center;
-    color: #fff; font-weight: 800; font-size: 15.5px; line-height: 1.2;
+  .pv-item { display: flex; align-items: center; gap: 7px; height: 42px; }
+  .pv-num {
+    font-weight: 900; font-size: 18px; color: #fff;
     text-shadow: 0 0 3px #000, 2px 2px 0 #000, -2px 2px 0 #000,
-      2px -2px 0 #000, -2px -2px 0 #000; padding: 0 10px;
+      2px -2px 0 #000, -2px -2px 0 #000;
+  }
+  .pv-num.c1 { color: #ffc933; }
+  .pv-num.c2 { color: #c6c8ce; }
+  .pv-num.c3 { color: #de943c; }
+  .pv-t {
+    font-weight: 800; font-size: 12px; color: #fff;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    text-shadow: 0 0 3px #000, 1.5px 1.5px 0 #000, -1.5px 1.5px 0 #000,
+      1.5px -1.5px 0 #000, -1.5px -1.5px 0 #000;
   }
   .preview-nav { display: flex; gap: 8px; margin-top: 10px; align-items: center;
                  justify-content: center; color: var(--muted); font-size: 13px; }
@@ -137,23 +145,6 @@
     </div>
 
     <div class="card">
-      <h2>Options</h2>
-      <div class="controls">
-        <label>Seconds per clip
-          <input type="number" id="clip-duration" value="5" min="1" max="15" step="0.5"></label>
-        <label><input type="checkbox" id="count-down" checked> Countdown (first clip = highest #)</label>
-        <label><input type="checkbox" id="mute-clips"> Mute clip audio</label>
-        <label class="file-btn" style="position:relative;">
-          <button type="button" id="music-btn">Music: none</button>
-          <input type="file" id="music-file" accept="audio/*"
-                 style="position:absolute; inset:0; opacity:0; cursor:pointer;">
-        </label>
-        <label>Music vol
-          <input type="number" id="music-volume" value="0.25" min="0" max="1" step="0.05"></label>
-      </div>
-    </div>
-
-    <div class="card">
       <div class="actions">
         <button class="primary" id="render-btn">Render video</button>
         <div class="progress-wrap" id="progress-wrap">
@@ -171,14 +162,16 @@
       <div class="frame">
         <div class="bgfill">clip fills frame</div>
         <div class="toptitle" id="pv-top">TOP TITLE\nGOES HERE</div>
-        <div class="rank" id="pv-rank">#5</div>
-        <div class="cliptitle" id="pv-title">Clip title here</div>
+        <div class="ranklist" id="pv-list"></div>
       </div>
       <div class="preview-nav">
         <button id="pv-prev">‹</button>
         <span id="pv-label">clip 1</span>
         <button id="pv-next">›</button>
       </div>
+      <p style="color:var(--muted); font-size:11px; margin:8px 0 0;">
+        The title shows next to its number while the clip plays; all titles
+        are revealed at the end.</p>
     </div>
   </div>
 </main>
@@ -216,25 +209,36 @@ function addClipRow() {
   refresh();
 }
 
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;",
+                                       '"': "&quot;", "'": "&#39;" }[c]));
+}
+
 function refresh() {
   const rows = clipRows(), n = rows.length;
-  const countDown = $("count-down").checked;
+  const countDown = true;
   rows.forEach((row, i) => {
     row.querySelector(".clip-rank").textContent = "#" + (countDown ? n - i : i + 1);
   });
   previewIndex = Math.min(previewIndex, Math.max(0, n - 1));
-  const row = rows[previewIndex];
   const t1 = $("top1").value || "TOP TITLE", t2 = $("top2").value || "GOES HERE";
   $("pv-top").textContent = t1 + "\n" + t2;
-  $("pv-rank").textContent = row ? row.querySelector(".clip-rank").textContent : "#1";
-  $("pv-title").textContent = row?.querySelector(".clip-title").value || "Clip title here";
+  let html = "";
+  for (let r = 1; r <= n; r++) {
+    const rowIdx = countDown ? n - r : r - 1;
+    const title = rows[rowIdx]?.querySelector(".clip-title").value.trim();
+    const isCurrent = rowIdx === previewIndex;
+    html += `<div class="pv-item"><span class="pv-num c${r <= 3 ? r : 0}">${r}.</span>`
+      + (isCurrent ? `<span class="pv-t">${escapeHtml(title || "Clip title here")}</span>` : "")
+      + `</div>`;
+  }
+  $("pv-list").innerHTML = html;
   $("pv-label").textContent = `clip ${previewIndex + 1} / ${n}`;
 }
 
 $("pv-prev").onclick = () => { previewIndex = Math.max(0, previewIndex - 1); refresh(); };
 $("pv-next").onclick = () => { previewIndex = Math.min(clipRows().length - 1, previewIndex + 1); refresh(); };
 ["top1", "top2"].forEach(id => $(id).addEventListener("input", refresh));
-$("count-down").addEventListener("change", refresh);
 $("add-clip").onclick = addClipRow;
 
 function setStatus(row, cls, text) {
@@ -255,20 +259,6 @@ async function uploadLocal(row, file) {
     setStatus(row, "ok", "✓ " + file.name);
   } else setStatus(row, "err", data.error || "upload failed");
 }
-
-$("music-file").onchange = async e => {
-  const file = e.target.files[0];
-  if (!file) return;
-  const fd = new FormData();
-  fd.append("file", file);
-  fd.append("kind", "music");
-  const res = await fetch("/upload", { method: "POST", body: fd });
-  const data = await res.json();
-  if (data.path) {
-    $("music-btn").textContent = "Music: " + file.name;
-    $("music-btn").dataset.path = data.path;
-  }
-};
 
 function poll(jobId, onTick) {
   return new Promise((resolve, reject) => {
@@ -317,11 +307,16 @@ function msg(text, isErr) {
 
 $("render-btn").onclick = async () => {
   const clips = clipRows()
-    .filter(r => r.dataset.path && r.querySelector(".clip-title").value.trim())
-    .map(r => ({ path: r.dataset.path, title: r.querySelector(".clip-title").value.trim() }));
+    .filter(r => (r.dataset.path || r.querySelector(".clip-link").value.trim())
+                 && r.querySelector(".clip-title").value.trim())
+    .map(r => ({
+      path: r.dataset.path || null,
+      link: r.querySelector(".clip-link").value.trim() || null,
+      title: r.querySelector(".clip-title").value.trim(),
+    }));
   const topTitle = ($("top1").value.trim() + "\n" + $("top2").value.trim()).trim();
   if (!topTitle) return msg("Enter a top title.", true);
-  if (!clips.length) return msg("No ready clips — fetch links or upload files, and give each a title.", true);
+  if (!clips.length) return msg("Each clip needs a title plus a link or uploaded file.", true);
 
   $("render-btn").disabled = true;
   $("progress-wrap").style.display = "block";
@@ -330,14 +325,7 @@ $("render-btn").onclick = async () => {
   try {
     const res = await fetch("/render", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        top_title: topTitle, clips,
-        clip_duration: parseFloat($("clip-duration").value) || 5,
-        count_down: $("count-down").checked,
-        mute_clips: $("mute-clips").checked,
-        music: $("music-btn").dataset.path || null,
-        music_volume: parseFloat($("music-volume").value) || 0.25,
-      }),
+      body: JSON.stringify({ top_title: topTitle, clips }),
     });
     const { job_id, error } = await res.json();
     if (error) throw new Error(error);
