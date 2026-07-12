@@ -1,8 +1,10 @@
 """ffmpeg render pipeline: clips + titles -> 1080x1920 ranking Short.
 
 Each clip is normalized to a uniform segment (scale-to-fit foreground over a
-blurred, darkened scale-to-fill background) with the top title, rank number and
-clip title baked in, then segments are concatenated and optional music is mixed.
+blurred, darkened scale-to-fill background). Text (top title, rank number,
+clip title) is drawn with Pillow onto a transparent PNG and composited with
+ffmpeg's overlay filter — no drawtext needed, so it works on ffmpeg builds
+without libfreetype and sidesteps filter-graph text escaping.
 """
 
 import os
@@ -10,6 +12,8 @@ import shutil
 import subprocess
 import tempfile
 import textwrap
+
+from PIL import Image, ImageDraw, ImageFont
 
 WIDTH = 1080
 HEIGHT = 1920
@@ -22,10 +26,13 @@ TOP_LINE2_Y = 150
 RANK_SIZE = 160
 RANK_X = 60
 RANK_Y = 220
+RANK_COLOR = (255, 213, 0, 255)
 CLIP_TITLE_SIZE = 62
 CLIP_TITLE_Y = HEIGHT - 460
 CLIP_TITLE_LINE_SPACING = 76
 CLIP_TITLE_WRAP = 26
+WHITE = (255, 255, 255, 255)
+BLACK = (0, 0, 0, 255)
 
 FONT_CANDIDATES = [
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
@@ -85,64 +92,48 @@ def wrap_title(title, width=CLIP_TITLE_WRAP, max_lines=2):
     return lines
 
 
-class _TextFiles:
-    """drawtext textfile= sidesteps filter-graph escaping of user input."""
+def make_text_overlay(out_path, font_path, top_lines, rank, clip_title):
+    """Draw all on-screen text for one segment onto a transparent 1080x1920 PNG."""
+    img = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    top_font = ImageFont.truetype(font_path, TOP_TITLE_SIZE)
+    rank_font = ImageFont.truetype(font_path, RANK_SIZE)
+    title_font = ImageFont.truetype(font_path, CLIP_TITLE_SIZE)
 
-    def __init__(self, workdir):
-        self.workdir = workdir
-        self.count = 0
-
-    def make(self, text):
-        self.count += 1
-        path = os.path.join(self.workdir, f"text_{self.count}.txt")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        return path
-
-
-def _drawtext(font, textfile, size, color, border, x, y):
-    return (
-        f"drawtext=fontfile='{font}':textfile='{textfile}'"
-        f":fontsize={size}:fontcolor={color}"
-        f":borderw={border}:bordercolor=black:x={x}:y={y}"
-    )
+    for line, y in zip(top_lines[:2], (TOP_LINE1_Y, TOP_LINE2_Y)):
+        if line:
+            draw.text((WIDTH // 2, y), line, font=top_font, fill=WHITE,
+                      stroke_width=6, stroke_fill=BLACK, anchor="ma")
+    draw.text((RANK_X, RANK_Y), f"#{rank}", font=rank_font, fill=RANK_COLOR,
+              stroke_width=8, stroke_fill=BLACK, anchor="la")
+    for i, line in enumerate(wrap_title(clip_title)):
+        draw.text((WIDTH // 2, CLIP_TITLE_Y + i * CLIP_TITLE_LINE_SPACING),
+                  line, font=title_font, fill=WHITE,
+                  stroke_width=6, stroke_fill=BLACK, anchor="ma")
+    img.save(out_path)
+    return out_path
 
 
-def render_segment(clip_path, out_path, top_lines, rank, clip_title,
-                   duration, mute, font, texts):
+def render_segment(clip_path, overlay_png, out_path, duration, mute):
     src_dur = probe_duration(clip_path)
     seg_dur = min(duration, src_dur) if src_dur > 0.25 else duration
     fade_out_start = max(seg_dur - FADE, 0)
-
-    draws = [
-        _drawtext(font, texts.make(top_lines[0]), TOP_TITLE_SIZE, "white", 6,
-                  "(w-text_w)/2", TOP_LINE1_Y),
-    ]
-    if len(top_lines) > 1 and top_lines[1]:
-        draws.append(_drawtext(font, texts.make(top_lines[1]), TOP_TITLE_SIZE,
-                               "white", 6, "(w-text_w)/2", TOP_LINE2_Y))
-    draws.append(_drawtext(font, texts.make(f"#{rank}"), RANK_SIZE,
-                           "yellow", 8, RANK_X, RANK_Y))
-    for i, line in enumerate(wrap_title(clip_title)):
-        draws.append(_drawtext(font, texts.make(line), CLIP_TITLE_SIZE,
-                               "white", 6, "(w-text_w)/2",
-                               CLIP_TITLE_Y + i * CLIP_TITLE_LINE_SPACING))
 
     vf = (
         f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
         f"crop={WIDTH}:{HEIGHT},boxblur=20:2,eq=brightness=-0.2[bg];"
         f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease[fg];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2,"
-        + ",".join(draws)
-        + f",fade=t=in:st=0:d={FADE},fade=t=out:st={fade_out_start:.3f}:d={FADE},"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base];"
+        f"[base][1:v]overlay=0:0,"
+        f"fade=t=in:st=0:d={FADE},fade=t=out:st={fade_out_start:.3f}:d={FADE},"
         f"fps={FPS},format=yuv420p[v]"
     )
 
-    cmd = ["ffmpeg", "-y", "-i", clip_path]
+    cmd = ["ffmpeg", "-y", "-i", clip_path, "-i", overlay_png]
     if mute or not has_audio(clip_path):
         cmd += ["-f", "lavfi", "-t", f"{seg_dur:.3f}",
                 "-i", "anullsrc=r=44100:cl=stereo"]
-        af = "[1:a]anull[a]"
+        af = "[2:a]anull[a]"
     else:
         af = (
             f"[0:a]aresample=44100,aformat=channel_layouts=stereo,"
@@ -196,15 +187,15 @@ def render(clips, top_title, out_path, clip_duration=5.0, count_down=True,
 
     n = len(clips)
     with tempfile.TemporaryDirectory(prefix="rankshorts_") as workdir:
-        texts = _TextFiles(workdir)
         segments = []
         for i, clip in enumerate(clips):
             rank = n - i if count_down else i + 1
             report(i / (n + 1), f"Rendering clip {i + 1}/{n} (#{rank})")
+            overlay = make_text_overlay(
+                os.path.join(workdir, f"text_{i:02d}.png"),
+                font, top_lines, rank, clip.get("title", ""))
             seg = os.path.join(workdir, f"seg_{i:02d}.mp4")
-            render_segment(clip["path"], seg, top_lines, rank,
-                           clip.get("title", ""), clip_duration,
-                           mute_clips, font, texts)
+            render_segment(clip["path"], overlay, seg, clip_duration, mute_clips)
             segments.append(seg)
 
         report(n / (n + 1), "Joining segments")
