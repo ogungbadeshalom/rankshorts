@@ -135,7 +135,8 @@ def render_route():
         if not music.startswith(MEDIA_DIR + os.sep) or not os.path.exists(music):
             return jsonify({"error": "music file not found"}), 400
 
-    clip_duration = max(1.0, min(15.0, float(data.get("clip_duration") or 5)))
+    raw_dur = data.get("clip_duration")
+    clip_duration = float(raw_dur) if raw_dur else None  # None = full clip
     count_down = bool(data.get("count_down", True))
     music_volume = max(0.0, min(1.0, float(data.get("music_volume") or 0.25)))
     mute_clips = bool(data.get("mute_clips", False))

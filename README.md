@@ -43,10 +43,10 @@ Open http://localhost:5000
   any input aspect ratio works.
 - Top title: bold white with black outline, centered near the top.
 - Rank list: `1.` … `n.` stacked on the left edge for the whole video
-  (gold/silver/bronze for the top 3). The current clip's title (emoji
-  supported) is revealed next to its number while that clip plays, and the
-  full list is revealed during the last ~2.5 s as a recap. Countdown order by
-  default (first clip = highest number, last clip = #1).
+  (gold/silver/bronze for the top 3). Each clip plays in full; its title
+  (emoji supported) is revealed next to its number when its clip starts and
+  stays on screen for the rest of the video. Countdown order (first clip =
+  highest number, last clip = #1).
 - ~0.18 s fade between clips; optional music bed at ~25% volume with a 1 s
   fade-out at the end.
 

@@ -170,8 +170,8 @@
         <button id="pv-next">›</button>
       </div>
       <p style="color:var(--muted); font-size:11px; margin:8px 0 0;">
-        The title shows next to its number while the clip plays; all titles
-        are revealed at the end.</p>
+        Each clip plays in full. Titles are revealed one by one and stay
+        on screen once shown.</p>
     </div>
   </div>
 </main>
@@ -227,9 +227,9 @@ function refresh() {
   for (let r = 1; r <= n; r++) {
     const rowIdx = countDown ? n - r : r - 1;
     const title = rows[rowIdx]?.querySelector(".clip-title").value.trim();
-    const isCurrent = rowIdx === previewIndex;
+    const revealed = rowIdx <= previewIndex;  // already played (or playing)
     html += `<div class="pv-item"><span class="pv-num c${r <= 3 ? r : 0}">${r}.</span>`
-      + (isCurrent ? `<span class="pv-t">${escapeHtml(title || "Clip title here")}</span>` : "")
+      + (revealed ? `<span class="pv-t">${escapeHtml(title || "Clip title here")}</span>` : "")
       + `</div>`;
   }
   $("pv-list").innerHTML = html;

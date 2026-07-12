@@ -32,7 +32,6 @@ LIST_X = 60
 LIST_CENTER_Y = 950
 LIST_SPACING = 170
 LIST_SPAN = 900
-RECAP_SECONDS = 2.5
 
 WHITE = (255, 255, 255, 255)
 BLACK = (0, 0, 0, 255)
@@ -146,8 +145,8 @@ def _fit_text(draw, text, font, max_width):
 
 
 def make_list_overlay(out_path, font_path, top_lines, n, titles_by_rank,
-                      reveal_rank=None, reveal_all=False):
-    """Top title + rank list; titles shown for reveal_rank (or all)."""
+                      revealed_ranks):
+    """Top title + rank list; titles shown for every rank in revealed_ranks."""
     img = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     top_font = ImageFont.truetype(font_path, TOP_TITLE_SIZE)
@@ -167,7 +166,7 @@ def make_list_overlay(out_path, font_path, top_lines, n, titles_by_rank,
         draw.text((LIST_X, y), num, font=num_font,
                   fill=RANK_COLORS.get(rank, WHITE),
                   stroke_width=5, stroke_fill=BLACK)
-        if (reveal_all or rank == reveal_rank) and titles_by_rank.get(rank):
+        if rank in revealed_ranks and titles_by_rank.get(rank):
             tx = LIST_X + draw.textlength(num, font=num_font) + 26
             ty = y + (NUM_SIZE - TITLE_SIZE) // 2 + 6
             title = _fit_text(draw, titles_by_rank[rank], title_font,
@@ -271,10 +270,11 @@ def add_music(video_path, music_path, out_path, volume=0.25):
     ])
 
 
-def render(clips, top_title, out_path, clip_duration=5.0, count_down=True,
+def render(clips, top_title, out_path, clip_duration=None, count_down=True,
            music=None, music_volume=0.25, mute_clips=False, progress=None):
     """clips: ordered list of {"path": ..., "title": ...}, worst -> best.
 
+    clip_duration: max seconds per clip, or None to play each clip in full.
     progress: optional callback(fraction, message).
     """
     def report(frac, msg):
@@ -292,27 +292,22 @@ def render(clips, top_title, out_path, clip_duration=5.0, count_down=True,
 
     with tempfile.TemporaryDirectory(prefix="rankshorts_") as workdir:
         segments = []
+        revealed = set()
         for i, clip in enumerate(clips):
             rank = ranks[i]
+            revealed.add(rank)  # titles accumulate; earlier ones stay visible
             report(i / (n + 1), f"Rendering clip {i + 1}/{n} (#{rank})")
             src_dur = probe_duration(clip["path"])
-            seg_dur = min(clip_duration, src_dur) if src_dur > 0.25 else clip_duration
+            if clip_duration:
+                seg_dur = min(clip_duration, src_dur) if src_dur > 0.25 else clip_duration
+            else:
+                seg_dur = src_dur if src_dur > 0.25 else 5.0
 
-            normal = make_list_overlay(
+            overlay = make_list_overlay(
                 os.path.join(workdir, f"ov_{i:02d}.png"),
-                font, top_lines, n, titles_by_rank, reveal_rank=rank)
-            overlays = [(normal, None)]
-            if i == n - 1:
-                # Final seconds of the last clip: reveal the whole list.
-                split = seg_dur - min(RECAP_SECONDS, seg_dur * 0.5)
-                recap = make_list_overlay(
-                    os.path.join(workdir, "ov_recap.png"),
-                    font, top_lines, n, titles_by_rank, reveal_all=True)
-                overlays = [(normal, f"lt(t,{split:.3f})"),
-                            (recap, f"gte(t,{split:.3f})")]
-
+                font, top_lines, n, titles_by_rank, revealed)
             seg = os.path.join(workdir, f"seg_{i:02d}.mp4")
-            render_segment(clip["path"], overlays, seg, seg_dur, mute_clips)
+            render_segment(clip["path"], [(overlay, None)], seg, seg_dur, mute_clips)
             segments.append(seg)
 
         report(n / (n + 1), "Joining segments")
